@@ -34,8 +34,10 @@ A chess model under 2.5M parameters that plays without search, plus a web page f
 - Reach it with the `monster` alias from `~/.bashrc`.
 - The user clones the repo and builds the Docker image there by hand. Do not copy code to it or build on it yourself.
 - It is shared. Run `nvidia-smi` first and use only an idle GPU. Never stop or change another person's container or process.
+- Commands on monster go through `run.sh` (image, mounts, caps; `GPU=N` picks the card, `DETACH=name` runs in the background). Do not put shell functions in the docs; they are lost in a new shell and differ between bash and fish.
 - The host has no uv or tmux. Everything runs in a detached Docker container with `--gpus '"device=N"'`, `--user $(id -u):$(id -g)`, and CPU and memory caps.
 - Data and checkpoints live under `~/shlaq-data` on monster, never in the repo.
+- monster's firewall replaces the TLS certificate of `database.lichess.org` (Google storage is untouched), so curl fails there. Download the dump on the laptop and copy it with the `topush` helper from `~/.bashrc`; do not use `curl -k`.
 - Do not start a run longer than a smoke test without the user's go-ahead.
 
 ## Do not

@@ -173,11 +173,25 @@ Reviewed on 2026-12-08 against the sources and against measurements of the dump 
 Looked at and left out, for lack of any reported gain or because of risk:
 
 - **Mixing Lichess puzzles into training.** Puzzle-only fine-tuning cost a strong net 258 Elo in one paper; mixing was never tested; and it trains on the benchmark's own source.
-- **A larger teacher of our own, trained on the same data.** Nothing found for chess.
 - **Masking illegal moves during training.** No ablation anywhere.
-- **Auxiliary heads** (opponent's reply, rest of the line, moves left). No isolated gain reported.
 - **Binned value loss.** The value head does not pick moves.
 - **DeepMind's action-value data.** 1.1 TB does not fit.
+- **Self-play reinforcement learning from scratch.** Out of reach in two weeks. As a short fine-tune it is candidate 6 below.
+
+### Candidate ideas, proposed 2026-12-09, none tested yet
+
+Each is first tried on the laptop pipeline check (pawn's shape, 2M positions, two seeds, about 40 minutes per idea; baseline mean 52.3%, seeds differ by about a point). An idea goes into the monster ablations only if it beats the baseline by more than 1.5 points on both seeds. The laptop check is data-starved, so a gain there can shrink on the full data.
+
+| # | Idea | Evidence | Cost |
+|---|---|---|---|
+| 1 | **Attack graph inside the model.** The forward pass computes, from the 64 tokens and fixed lookup tables, which piece attacks which square (sliders stop at blockers) and which attacks pass through exactly one blocker (pins, discovered attacks). These 64×64 maps are added to the attention logits with one learned weight per layer, head and map, and the own-attack map biases the from-to policy logits. | Stockfish 18 added threat inputs to its network. One hobby value model: correlation with Stockfish 0.927 → 0.960 from attack, pin and check planes (three seeds, 10M positions). No transformer policy model with this was found | About 300 parameters, no data change, a fixed 1 MB table in the ONNX file |
+| 2 | **Learn the line, not only the first move.** Two small extra heads predict the opponent's reply and our follow-up from the best line already in the dump. Training only; dropped at export. | DiffuSearch: a plain transformer that also predicts future moves, 22.1% → 26.6% move accuracy on 10k games. Lc0 BT4 trains with such heads but reports no isolated gain | 4 bytes more per record, about 20K parameters in training |
+| 3 | **Loops with a loss after every loop.** The existing `loops` option, plus the puzzle-solver trick of supervising each pass. | Tiny Recursive Model: 87% on Sudoku-Extreme with 7M parameters; a follow-up attributes most of the gain to the per-pass loss. No chess result | 2× compute per move |
+| 4 | **Train on what the model gets wrong.** After the first pass, sample positions in proportion to their last loss, skipping shallow evaluations. | Mixed in vision; hurts when hard examples are mislabelled | One byte per position |
+| 5 | **A teacher of our own**, 20–30M parameters, trained on the same dump, then distilled. The licence-clean replacement for BT4. | Lc0, 2018: a distilled 128×10 net beat the same net trained without a teacher, about halfway to the teacher | 4–5 GPU-days on a second card, half a day to relabel |
+| 6 | **Self-play fine-tune at the end.** Policy-gradient on game results, held near the trained policy by a KL term. | One paper, 191M parameters, one seed: puzzles 93.9% → 94.9%, Elo unchanged within noise, 2M positions of self-play | Under one GPU-day; new code |
+
+Idea 1 gives the model rule knowledge that pawn's benchmark otherwise leaves it to learn (best-move match is scored with no legality mask). The README states it wherever that number is quoted.
 
 ## 9. Application
 

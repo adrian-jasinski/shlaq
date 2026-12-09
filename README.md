@@ -30,42 +30,58 @@ The page loads its board component from the jsDelivr CDN, so the browser needs i
 
 ## Train it
 
-All commands below run inside the Docker image on the GPU server. Data and checkpoints live in `~/shlaq-data`, outside the repo.
+Training runs inside the Docker image on the GPU server. Data and checkpoints live in `~/shlaq-data` on the server, outside the repo.
 
 ### 1. Build the image
 
 ```bash
-git clone <this repo> ~/shlaq && cd ~/shlaq
+git clone <this repo> shlaq && cd shlaq
 docker build -t shlaq .
 mkdir -p ~/shlaq-data/data
 ```
 
-Define a helper once per shell. Pick an idle card with `nvidia-smi` first.
+Every training command goes through [run.sh](run.sh), which starts the image with `~/shlaq-data` as the working directory. It is a script, so it works the same from bash and fish. Run it from the repo folder.
 
 ```bash
-GPU=2
-run() { docker run --rm --gpus "device=$GPU" --user "$(id -u):$(id -g)" --cpus 16 --memory 64g \
-          -v ~/shlaq-data:/work -w /work "$@"; }
+./run.sh <command>                              # CPU only
+GPU=2 ./run.sh <command>                        # on card 2; pick an idle one with nvidia-smi first
+GPU=2 DETACH=shlaq-run-a ./run.sh <command>     # in the background, as container shlaq-run-a
 ```
+
+Two things to know:
+
+- **Commands run inside the image.** The `shlaq` package and Stockfish exist only there, so `python -m shlaq.…` typed directly on the server fails with "No module named 'shlaq'".
+- **Paths are relative to `~/shlaq-data`.** `data/train.bin` in a command below is `~/shlaq-data/data/train.bin` on the server, not a folder in the repo.
 
 ### 2. Download and prepare the data
 
-Two public downloads: the benchmark puzzles (4.7 MB) and the Lichess evaluation dump (22.55 GB, resumable).
+Two public downloads, run directly on the server: the benchmark puzzles (4.7 MB) and the Lichess evaluation dump (22.55 GB, resumable).
 
 ```bash
-run shlaq curl -fL -o data/puzzles.csv https://storage.googleapis.com/searchless_chess/data/puzzles.csv
-run shlaq curl -fL -C - -o data/lichess_db_eval.jsonl.zst https://database.lichess.org/lichess_db_eval.jsonl.zst
-run shlaq sh -c 'zstd -dc data/lichess_db_eval.jsonl.zst | python -m shlaq.data --out data --puzzles data/puzzles.csv'
+curl -fL -o ~/shlaq-data/data/puzzles.csv https://storage.googleapis.com/searchless_chess/data/puzzles.csv
+curl -fL -C - -o ~/shlaq-data/data/lichess_db_eval.jsonl.zst https://database.lichess.org/lichess_db_eval.jsonl.zst
 ```
 
-This writes `data/train.bin` (about 37 GB), `data/val.bin` and `data/val_first.bin`. Training reads random rows of `train.bin`, so read it into the page cache once before a long run: `run shlaq sh -c 'cat data/train.bin > /dev/null'`.
+If curl stops with "self-signed certificate in certificate chain", the server's network inspects TLS. Do not switch verification off; download the file on a machine outside that network and copy it over:
+
+```bash
+rsync -avhP lichess_db_eval.jsonl.zst <server>:shlaq-data/data/
+```
+
+Then build the training records, inside the image:
+
+```bash
+./run.sh sh -c 'zstd -dc data/lichess_db_eval.jsonl.zst | python -m shlaq.data --out data --puzzles data/puzzles.csv'
+```
+
+This writes `data/train.bin` (about 37 GB), `data/val.bin` and `data/val_first.bin` under `~/shlaq-data`. Training reads random rows of `train.bin`, so read it into the page cache once before a long run: `./run.sh sh -c 'cat data/train.bin > /dev/null'`.
 
 ### 3. Pipeline check
 
 pawn's own 942K shape on 2M positions. pawn reports 52.3% on the puzzles for this setup; this code reached 52.7% on a laptop. A result far from that means something is broken.
 
 ```bash
-run shlaq python -m shlaq.train --name check --positions 2000000 --batch 1024 \
+GPU=2 ./run.sh python -m shlaq.train --name check --positions 2000000 --batch 1024 \
     --dim 96 --layers 8 --heads 4 --mlp-mult 2 --ema 0
 ```
 
@@ -76,21 +92,20 @@ The log prints positions per second and peak GPU memory; note both.
 One pass over the first 20M positions each. The list and the questions they answer are in [BENCHMARK.md](BENCHMARK.md) §7.
 
 ```bash
-A="--positions 20000000"
-run shlaq python -m shlaq.train $A --name abl_base_s0
-run shlaq python -m shlaq.train $A --name abl_base_s1 --seed 1
-run shlaq python -m shlaq.train $A --name abl_144x12 --dim 144 --layers 12 --heads 6
-run shlaq python -m shlaq.train $A --name abl_192x8 --dim 192 --layers 8 --heads 6 --mlp-mult 1.0
-run shlaq python -m shlaq.train $A --name abl_loops --dim 224 --layers 5 --loops 2 --heads 7
-run shlaq python -m shlaq.train $A --name abl_nogab --no-gab
-run shlaq python -m shlaq.train $A --name abl_adamw --optimizer adamw
+GPU=2 ./run.sh python -m shlaq.train --positions 20000000 --name abl_base_s0
+GPU=2 ./run.sh python -m shlaq.train --positions 20000000 --name abl_base_s1 --seed 1
+GPU=2 ./run.sh python -m shlaq.train --positions 20000000 --name abl_144x12 --dim 144 --layers 12 --heads 6
+GPU=2 ./run.sh python -m shlaq.train --positions 20000000 --name abl_192x8 --dim 192 --layers 8 --heads 6 --mlp-mult 1.0
+GPU=2 ./run.sh python -m shlaq.train --positions 20000000 --name abl_loops --dim 224 --layers 5 --loops 2 --heads 7
+GPU=2 ./run.sh python -m shlaq.train --positions 20000000 --name abl_nogab --no-gab
+GPU=2 ./run.sh python -m shlaq.train --positions 20000000 --name abl_adamw --optimizer adamw
 ```
 
 The label-rule ablation needs a second copy of the data built with pawn's rule:
 
 ```bash
-run shlaq sh -c 'zstd -dc data/lichess_db_eval.jsonl.zst | python -m shlaq.data --out data_pawn --puzzles data/puzzles.csv --labels pawn --max 20000000'
-run shlaq python -m shlaq.train $A --name abl_pawn_labels --data data_pawn
+./run.sh sh -c 'zstd -dc data/lichess_db_eval.jsonl.zst | python -m shlaq.data --out data_pawn --puzzles data/puzzles.csv --labels pawn --max 20000000'
+GPU=2 ./run.sh python -m shlaq.train --positions 20000000 --name abl_pawn_labels --data data_pawn
 ```
 
 ### 5. Main run
@@ -98,9 +113,7 @@ run shlaq python -m shlaq.train $A --name abl_pawn_labels --data data_pawn
 Run it detached; it checkpoints every 30 minutes and `--resume` continues after an interruption.
 
 ```bash
-docker run -d --name shlaq-run-a --gpus "device=$GPU" --user "$(id -u):$(id -g)" --cpus 16 --memory 64g \
-    -v ~/shlaq-data:/work -w /work shlaq \
-    python -m shlaq.train --name run_a --epochs 8 --hours 96 --resume
+GPU=2 DETACH=shlaq-run-a ./run.sh python -m shlaq.train --name run_a --epochs 8 --hours 96 --resume
 docker logs -f shlaq-run-a
 ```
 
@@ -109,12 +122,12 @@ Choose `--epochs` so the `eta` the log prints after the first minute is under fo
 ### 6. Export and benchmark
 
 ```bash
-run shlaq python -m shlaq.export checkpoints/run_a.pt weights/shlaq.onnx
-run shlaq python -m shlaq.evaluate puzzles weights/shlaq.onnx     # or checkpoints/run_a.pt to use the GPU
-run shlaq python -m shlaq.evaluate holdout weights/shlaq.onnx --data data/val.bin
-run shlaq python -m shlaq.evaluate holdout weights/shlaq.onnx --data data/val_first.bin
-run shlaq python -m shlaq.evaluate matches weights/shlaq.onnx --avoid-repetition --audit
-run shlaq python -m shlaq.evaluate speed weights/shlaq.onnx
+./run.sh python -m shlaq.export checkpoints/run_a.pt weights/shlaq.onnx
+./run.sh python -m shlaq.evaluate puzzles weights/shlaq.onnx     # CPU; with GPU=2 and checkpoints/run_a.pt it runs on the card
+./run.sh python -m shlaq.evaluate holdout weights/shlaq.onnx --data data/val.bin
+./run.sh python -m shlaq.evaluate holdout weights/shlaq.onnx --data data/val_first.bin
+./run.sh python -m shlaq.evaluate matches weights/shlaq.onnx --avoid-repetition --audit
+./run.sh python -m shlaq.evaluate speed weights/shlaq.onnx
 ```
 
 Copy `weights/shlaq.onnx` (about 10 MB) to the machine that serves the web app. Commit the logs from `checkpoints/*.jsonl` and the match tables under `results/`.
