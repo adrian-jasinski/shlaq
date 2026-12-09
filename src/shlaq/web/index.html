@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>shlaq — chess trainer</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cm-chessboard@8.15.8/assets/chessboard.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cm-chessboard@8.15.8/assets/extensions/markers/markers.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cm-chessboard@8.15.8/assets/extensions/arrows/arrows.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cm-chessboard@8.15.8/assets/extensions/promotion-dialog/promotion-dialog.css">
+<style>
+  :root { color-scheme: light dark; font: 15px/1.45 system-ui, sans-serif; }
+  body { margin: 0; padding: 1rem; }
+  main { display: flex; flex-wrap: wrap; gap: 1.25rem; max-width: 1150px; margin: auto; }
+  #board-col { flex: 1 1 420px; max-width: 600px; }
+  #side { flex: 1 1 340px; display: grid; gap: .75rem; align-content: start; }
+  fieldset { border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 8px; margin: 0; padding: .6rem .8rem; }
+  legend { font-weight: 600; padding: 0 .3rem; }
+  button, select, input, textarea { font: inherit; }
+  button { padding: .3rem .6rem; border-radius: 6px; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); background: transparent; color: inherit; cursor: pointer; }
+  button:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+  .row { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin: .3rem 0; }
+  ol, ul { margin: .3rem 0; padding: 0; list-style: none; }
+  #movelist { display: flex; flex-wrap: wrap; gap: .15rem .3rem; max-height: 9rem; overflow: auto; }
+  #movelist button { border: 0; padding: .1rem .3rem; }
+  #movelist .num { opacity: .6; }
+  #lines li, #book li, #olist li { margin: .25rem 0; }
+  #olist, #book { max-height: 13rem; overflow: auto; }
+  #book button, #lines button { text-align: left; width: 100%; }
+  #status { min-height: 1.5em; font-weight: 600; }
+  #note { min-height: 1.5em; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 3.5rem; }
+  .muted { opacity: .7; font-size: .9em; }
+  [hidden] { display: none !important; }
+  /* Keep the board in view while the side panel scrolls. */
+  @media (min-width: 820px) { #board-col { position: sticky; top: 1rem; align-self: flex-start; } }
+</style>
+</head>
+<body>
+<main>
+  <section id="board-col" aria-label="Board">
+    <div id="board"></div>
+    <p id="status" role="status" aria-live="polite"></p>
+    <p id="note" aria-live="polite"></p>
+    <div class="row" id="preview-bar" hidden>
+      <button id="prev">◀ Back</button><button id="next">Forward ▶</button><button id="leave">Return to the game</button>
+    </div>
+  </section>
+
+  <section id="side">
+    <fieldset>
+      <legend>Game</legend>
+      <div class="row">
+        <button id="new-white">New game as White</button>
+        <button id="new-black">New game as Black</button>
+      </div>
+      <div class="row">
+        <button id="back">Take back</button>
+        <button id="swap">Swap sides</button>
+        <label><input type="checkbox" id="auto" checked> Model replies</label>
+      </div>
+      <p class="muted">With "Model replies" off you move both sides yourself.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Model's view</legend>
+      <div class="row">
+        <button id="hint">Show best move</button>
+        <button id="lines-btn" aria-pressed="false">Show continuations</button>
+        <label>Moves ahead per side
+          <select id="depth"><option>3</option><option>4</option><option selected>5</option></select>
+        </label>
+      </div>
+      <p id="eval"></p>
+      <ol id="lines"></ol>
+    </fieldset>
+
+    <fieldset>
+      <legend>Moves</legend>
+      <ol id="movelist" aria-label="Moves played; choose one to continue from there"></ol>
+    </fieldset>
+
+    <fieldset>
+      <legend>Openings</legend>
+      <div class="row">
+        <label>Find an opening <input id="oq" type="search" placeholder="Sicilian"></label>
+        <label><input type="checkbox" id="choose-opp"> I pick the opponent's variation</label>
+      </div>
+      <ul id="olist"></ul>
+      <p id="opening-name"></p>
+      <ul id="book" aria-label="Book moves in this position"></ul>
+    </fieldset>
+
+    <fieldset>
+      <legend>Start from a position</legend>
+      <textarea id="paste" aria-label="Paste a PGN or a FEN" placeholder="Paste a PGN or a FEN"></textarea>
+      <div class="row"><button id="load">Load</button></div>
+    </fieldset>
+  </section>
+</main>
+
+<script type="module">
+import {Chessboard, COLOR, INPUT_EVENT_TYPE, FEN} from "https://cdn.jsdelivr.net/npm/cm-chessboard@8.15.8/src/Chessboard.js"
+import {Markers} from "https://cdn.jsdelivr.net/npm/cm-chessboard@8.15.8/src/extensions/markers/Markers.js"
+import {Arrows, ARROW_TYPE} from "https://cdn.jsdelivr.net/npm/cm-chessboard@8.15.8/src/extensions/arrows/Arrows.js"
+import {PromotionDialog} from "https://cdn.jsdelivr.net/npm/cm-chessboard@8.15.8/src/extensions/promotion-dialog/PromotionDialog.js"
+
+const $ = id => document.getElementById(id)
+const other = side => side === "white" ? "black" : "white"
+const pct = x => Math.round(x * 100) + "%"
+
+// The whole game lives here; the server is stateless and is the only place that knows the rules.
+const S = {start: null, moves: [], human: "white", trainer: false, wasInBook: false,
+           pos: null, preview: null, hint: false, lines: false, gen: 0}
+
+const board = new Chessboard($("board"), {
+  position: FEN.start,
+  assetsUrl: "https://cdn.jsdelivr.net/npm/cm-chessboard@8.15.8/assets/",
+  extensions: [{class: Markers, props: {autoMarkers: null}}, {class: Arrows}, {class: PromotionDialog}],
+})
+
+board.enableMoveInput(ev => {
+  const legal = S.preview ? [] : (S.pos?.legal ?? [])
+  if (ev.type === INPUT_EVENT_TYPE.moveInputStarted) return legal.some(m => m.startsWith(ev.squareFrom))
+  if (ev.type !== INPUT_EVENT_TYPE.validateMoveInput) return
+  const base = ev.squareFrom + ev.squareTo
+  const options = legal.filter(m => m.startsWith(base))
+  if (!options.length) return false
+  if (options.length === 1) { play(options[0]); return true }
+  // Several legal moves share these squares: a promotion. Ask which piece.
+  board.showPromotionDialog(ev.squareTo, S.pos.turn === "white" ? COLOR.white : COLOR.black, res => {
+    if (res?.piece) play(base + res.piece.charAt(1))
+    else board.setPosition(S.pos.fen)
+  })
+  return true
+})
+
+async function post(body) {
+  try {
+    const r = await fetch("/api/position", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})
+    const data = await r.json()
+    if (!r.ok) { $("note").textContent = "Not accepted: " + (typeof data.detail === "string" ? data.detail : "invalid request"); return null }
+    return data
+  } catch { $("note").textContent = "The server did not answer."; return null }
+}
+
+async function refresh() {
+  const gen = ++S.gen
+  const r = await post({moves: S.moves, start_fen: S.start, analyse: true, lines: 3, plies: 2 * +$("depth").value})
+  if (!r || gen !== S.gen) return
+  S.pos = r; S.preview = null
+  const inBook = S.trainer && r.book.length > 0
+  if (S.wasInBook && !inBook && r.status === "ongoing")
+    $("note").textContent = `Out of the book after ${r.opening?.name ?? "the opening"}. Play continues against the model.`
+  S.wasInBook = inBook
+  render()
+  if (r.status !== "ongoing" || !$("auto").checked || r.turn === S.human) return
+  if (inBook && $("choose-opp").checked) { $("note").textContent = "Pick the opponent's variation from the book list, or move for them."; return }
+  // In the book the model varies its choice in proportion to its own policy; outside it plays its top move.
+  const pick = inBook ? sample(r.book) : r.analysis?.moves[0]
+  if (!pick) return
+  await new Promise(done => setTimeout(done, 350))
+  if (gen === S.gen) play(pick.uci, true)
+}
+
+function sample(book) {
+  const total = book.reduce((s, b) => s + (b.prob ?? 0), 0)
+  if (!total) return book[Math.floor(Math.random() * book.length)]
+  let x = Math.random() * total
+  return book.find(b => (x -= b.prob ?? 0) <= 0) ?? book[0]
+}
+
+function play(uci, byModel = false) {
+  if (!byModel) $("note").textContent = ""
+  S.moves.push(uci); S.hint = false
+  refresh()
+}
+
+function sideAt(n) {  // whose turn after n moves
+  if (!S.pos) return "white"
+  const startWhite = (S.pos.turn === "white") === (S.pos.moves.length % 2 === 0)
+  return startWhite === (n % 2 === 0) ? "white" : "black"
+}
+
+function render() {
+  const r = S.pos
+  board.setOrientation(S.human === "white" ? COLOR.white : COLOR.black)
+  board.setPosition(S.preview ? S.preview.fens[S.preview.i] : r.fen, true)
+  board.removeArrows()
+  $("preview-bar").hidden = !S.preview
+  const best = r.analysis?.moves[0]
+  if (S.hint && best && !S.preview) board.addArrow(ARROW_TYPE.default, best.uci.slice(0, 2), best.uci.slice(2, 4))
+
+  const turn = r.turn === "white" ? "White" : "Black"
+  $("status").textContent = S.preview
+    ? `Preview: ${S.preview.sans.slice(0, S.preview.i + 1).join(" ")}`
+    : r.status === "checkmate" ? `Checkmate. ${other(r.turn) === "white" ? "White" : "Black"} wins.`
+    : r.status === "stalemate" ? "Stalemate. Draw."
+    : r.status === "draw" ? "Draw."
+    : `${turn} to move${r.check ? ", in check" : ""}. You play ${S.human === "white" ? "White" : "Black"}.`
+
+  $("eval").textContent = r.analysis
+    ? `The model gives ${turn} a ${pct(r.analysis.value)} chance to win.` + (S.hint && best ? ` Best move: ${best.san}.` : "")
+    : ""
+  $("lines-btn").setAttribute("aria-pressed", S.lines)
+  $("lines").replaceChildren(...(S.lines && r.analysis ? r.analysis.moves : []).map(m => {
+    const b = document.createElement("button")
+    b.textContent = `${m.san} (${pct(m.prob)}): ${m.line.join(" ")}`
+    b.title = "Step through this continuation on the board"
+    b.onclick = () => { S.preview = {fens: m.fens, sans: m.line, i: 0}; render() }
+    const li = document.createElement("li"); li.append(b); return li
+  }))
+
+  const first = sideAt(0) === "white" ? 0 : 1  // offset so move numbers pair up when Black starts
+  $("movelist").replaceChildren(...r.san.map((san, i) => {
+    const li = document.createElement("li"), b = document.createElement("button")
+    const n = Math.floor((i + first) / 2) + 1
+    if ((i + first) % 2 === 0 || i === 0) { const s = document.createElement("span"); s.className = "num"; s.textContent = n + ((i + first) % 2 ? "…" : "."); li.append(s) }
+    b.textContent = san; b.title = "Continue the game from here"
+    b.onclick = () => { S.moves = S.moves.slice(0, i + 1); $("note").textContent = ""; refresh() }
+    li.append(b); return li
+  }))
+
+  $("opening-name").textContent = r.opening ? `${r.opening.eco} ${r.opening.name}` : ""
+  const book = [...r.book].sort((a, b) => (b.prob ?? 0) - (a.prob ?? 0))
+  $("book").replaceChildren(...book.map(m => {
+    const b = document.createElement("button")
+    b.textContent = `${m.san} — ${m.name}` + (m.prob != null ? ` (model plays it ${pct(m.prob)}, win chance ${pct(m.value)})` : "")
+    b.onclick = () => play(m.uci)
+    const li = document.createElement("li"); li.append(b); return li
+  }))
+}
+
+function newGame(human) {
+  Object.assign(S, {start: null, moves: [], human, trainer: false, wasInBook: false, hint: false})
+  $("note").textContent = ""
+  refresh()
+}
+
+async function showOpenings() {
+  const list = await (await fetch("/api/openings?q=" + encodeURIComponent($("oq").value))).json()
+  $("olist").replaceChildren(...list.map(f => {
+    const li = document.createElement("li"), name = document.createElement("span")
+    name.textContent = `${f.family} (${f.eco}${f.variations > 1 ? `, ${f.variations} lines` : ""}) `
+    const mk = (label, human) => {
+      const b = document.createElement("button"); b.textContent = label
+      b.onclick = () => {
+        Object.assign(S, {start: null, moves: [...f.moves], human, trainer: true, wasInBook: true, hint: false})
+        $("auto").checked = true
+        $("note").textContent = `${f.family}: you play ${human === "white" ? "White" : "Black"}. Book moves are listed below.`
+        refresh()
+      }
+      return b
+    }
+    li.append(name, mk("Play it", f.side), " ", mk("Play against it", other(f.side)))
+    return li
+  }))
+}
+
+$("new-white").onclick = () => newGame("white")
+$("new-black").onclick = () => newGame("black")
+$("swap").onclick = () => { S.human = other(S.human); refresh() }
+$("auto").onchange = refresh
+$("depth").onchange = refresh
+$("hint").onclick = () => { S.hint = true; render() }
+$("lines-btn").onclick = () => { S.lines = !S.lines; render() }
+$("back").onclick = () => {
+  if (!S.moves.length) return
+  S.moves.pop()
+  // If the model would be to move, also take back its reply so the user is on turn again.
+  if ($("auto").checked && S.moves.length && sideAt(S.moves.length) !== S.human) S.moves.pop()
+  $("note").textContent = ""
+  refresh()
+}
+$("prev").onclick = () => { S.preview.i = Math.max(0, S.preview.i - 1); render() }
+$("next").onclick = () => { S.preview.i = Math.min(S.preview.fens.length - 1, S.preview.i + 1); render() }
+$("leave").onclick = () => { S.preview = null; render() }
+$("load").onclick = async () => {
+  const text = $("paste").value.trim()
+  if (!text) return
+  const isFen = text.split("/").length === 8 && !text.includes("\n")
+  const r = await post(isFen ? {start_fen: text} : {pgn: text})
+  if (!r) return
+  Object.assign(S, {start: r.start_fen, moves: r.moves, human: r.turn, trainer: false, wasInBook: false, hint: false})
+  $("note").textContent = "Position loaded. You are on move."
+  refresh()
+}
+let timer
+$("oq").oninput = () => { clearTimeout(timer); timer = setTimeout(showOpenings, 200) }
+
+showOpenings()
+refresh()
+</script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+[project]
+name = "shlaq"
+version = "0.1.0"
+description = "A chess model under 2.5M parameters that plays without search, with a web trainer"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.13"
+dependencies = [
+    "chess>=1.11",
+    "fastapi>=0.115",
+    "numpy>=2.1",
+    "onnxruntime>=1.20",
+    "uvicorn>=0.32",
+]
+
+[dependency-groups]
+train = ["onnx>=1.17", "onnxscript>=0.2", "torch>=2.9"]
+dev = ["httpx2", "pytest>=8", "ruff>=0.8"]
+
+# torch 2.15.0+cu132 (the PyPI default) segfaults in torch.cuda.is_available() under WSL2; cu130 works.
+[tool.uv.sources]
+torch = { index = "pytorch-cu130" }
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[build-system]
+requires = ["uv_build>=0.9,<0.12"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 110
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

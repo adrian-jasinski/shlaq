@@ -1,0 +1,9 @@
+.git
+.venv
+data
+data_pawn
+weights
+checkpoints
+results
+tests
+**/__pycache__
